@@ -1,0 +1,868 @@
+// index.js — performance tuned
+require("dotenv").config();
+const express = require("express");
+const mongoose = require("mongoose");
+const cors = require("cors");
+const bcrypt = require("bcrypt");
+const path = require("path");
+const multer = require("multer");
+const session = require("express-session");
+const csrf = require("csurf");
+const cookieParser = require("cookie-parser");
+const { OAuth2Client } = require("google-auth-library");
+const jwt = require("jsonwebtoken");
+const compression = require("compression");
+const sharp = require("sharp");
+
+const app = express();
+const distPath = path.join(__dirname, "dist");
+
+// ===== OAuth / Multer =====
+const CLIENT_ID =
+  process.env.GOOGLE_CLIENT_ID ||
+  "42592859457-ausft7g5gohk7mf96st2047ul9rk8o0v.apps.googleusercontent.com";
+const client = new OAuth2Client(CLIENT_ID);
+const upload = multer({ storage: multer.memoryStorage() });
+
+// ===== CORS =====
+const allowedOrigins = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:3000",
+  "https://be-poli-pxil.onrender.com",
+  "https://bepoli.onrender.com",
+];
+app.use(
+  cors({
+    origin(origin, cb) {
+      if (!origin) return cb(null, true);
+      if (!allowedOrigins.includes(origin)) {
+        return cb(new Error(`CORS policy non permette l'origine ${origin}`), false);
+      }
+      cb(null, true);
+    },
+    credentials: true,
+  })
+);
+
+// ===== Core middleware =====
+app.use(compression()); // <-- gzip/brotli
+app.use(cookieParser());
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.set("etag", "strong");
+app.use(
+  session({
+    secret: process.env.SESSION_SECRET || "dev-secret",
+    resave: false,
+    saveUninitialized: false,
+    rolling: true,
+    cookie: {
+      maxAge: 1000 * 60 * 30,
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+    },
+  })
+);
+
+// ===== CSRF (legge token da header/body/query) =====
+const csrfProtection = csrf({
+  cookie: true,
+  value: (req) =>
+    req.headers["x-csrf-token"] ||
+    req.headers["csrf-token"] ||
+    (req.body && req.body._csrf) ||
+    (req.query && req.query._csrf),
+});
+// ⚠️ NON scrivere req.body._csrf manualmente (rompe le FormData)
+
+// ===== DB =====
+mongoose
+  .connect(process.env.MONGO_URI)
+  .then(() => console.log("Connesso a MongoDB"))
+  .catch((err) => console.error("Connessione fallita:", err));
+
+// ===== Schemi =====
+
+// ===== Schemi =====
+const utenteSchema = new mongoose.Schema({
+  nome: String,
+  // niente unique qui: usiamo un indice parziale sotto
+  username: { type: String, required: true, trim: true },
+  password: String,
+  bio: String,
+  profilePic: { data: Buffer, contentType: String },
+  followers: [{ type: mongoose.Schema.Types.ObjectId, ref: "Utente" }],
+  following: [{ type: mongoose.Schema.Types.ObjectId, ref: "Utente" }],
+  utentiRecenti: [{ type: mongoose.Schema.Types.ObjectId, ref: "Utente" }],
+});
+
+// Indici per Utente
+utenteSchema.index(
+  { username: 1 },
+  { unique: true, partialFilterExpression: { username: { $exists: true, $type: "string", $ne: "" } } }
+);
+utenteSchema.index({ followers: 1 });
+utenteSchema.index({ following: 1 });
+
+const postSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "Utente" },
+  desc: String,
+  image: { data: Buffer, contentType: String },
+  location: String,
+  createdAt: { type: Date, default: Date.now },
+  likes: [{ type: mongoose.Schema.Types.ObjectId, ref: "Utente" }],
+  comments: [
+    {
+      userId: { type: mongoose.Schema.Types.ObjectId, ref: "Utente" },
+      text: String,
+      location: String,
+      createdAt: { type: Date, default: Date.now },
+    },
+  ],
+});
+
+// Indici per Post (solo via schema.index, niente 'index: true' nei campi)
+postSchema.index({ createdAt: -1 });
+postSchema.index({ userId: 1, createdAt: -1 });
+postSchema.index({ location: 1, createdAt: -1 });
+
+// ===== Model =====
+const Utente = mongoose.model("Utente", utenteSchema);
+const Post = mongoose.model("Post", postSchema);
+
+
+// ===== Helpers =====
+function getFingerprint(req) {
+  return req.headers["user-agent"] || "";
+}
+function checkFingerprint(req, res, next) {
+  if (!req.session.user) return res.status(401).json({ message: "Non autorizzato" });
+  const currentFp = getFingerprint(req);
+  const savedFp = req.session.fingerprint;
+  if (!savedFp) {
+    req.session.fingerprint = currentFp;
+    return next();
+  }
+  if (savedFp !== currentFp) {
+    req.session.destroy((err) => {
+      if (err) console.error("Errore distruggendo sessione:", err);
+      return res.status(403).json({ message: "Sessione invalida, login richiesto." });
+    });
+  } else next();
+}
+
+// ===== Auth =====
+app.get("/csrf-token", csrfProtection, (req, res) => {
+  res.json({ csrfToken: req.csrfToken() });
+});
+
+app.post("/register", csrfProtection, async (req, res) => {
+  const { nome, username, password } = req.body;
+  if (!nome || !username || !password)
+    return res.status(400).json({ message: "Dati mancanti" });
+
+  try {
+    if (await Utente.findOne({ username }))
+      return res.status(400).json({ message: "Username già esistente" });
+
+    const hash = await bcrypt.hash(password, 10);
+    const nuovoUtente = new Utente({
+      nome,
+      username,
+      password: hash,
+      bio: "",
+      profilePic: { data: null, contentType: null },
+    });
+    await nuovoUtente.save();
+    res.status(201).json({ message: "Registrazione completata" });
+  } catch {
+    res.status(500).json({ message: "Errore server" });
+  }
+});
+
+app.post("/login", csrfProtection, async (req, res) => {
+  const { username, password } = req.body;
+  if (!username || !password)
+    return res.status(400).json({ message: "Dati mancanti" });
+
+  try {
+    const utente = await Utente.findOne({ username });
+    if (!utente || !(await bcrypt.compare(password, utente.password)))
+      return res.status(400).json({ message: "Username o password errati" });
+
+    req.session.user = { id: utente._id, nome: utente.nome, username: utente.username };
+    req.session.fingerprint = getFingerprint(req);
+    res.json({ message: "Login riuscito", user: req.session.user });
+  } catch {
+    res.status(500).json({ message: "Errore server" });
+  }
+});
+
+app.post("/auth/google", async (req, res) => {
+  const { id_token } = req.body;
+  if (!id_token) return res.status(400).json({ message: "Token mancante" });
+
+  try {
+    const ticket = await client.verifyIdToken({ idToken: id_token, audience: CLIENT_ID });
+    const payload = ticket.getPayload();
+
+    let utente = await Utente.findOne({ username: payload.email });
+    if (!utente) {
+      utente = new Utente({
+        nome: payload.name,
+        username: payload.email,
+        password: "",
+        bio: "",
+        profilePic: { data: null, contentType: null },
+      });
+      await utente.save();
+    }
+
+    req.session.user = { id: utente._id, nome: utente.nome, username: utente.username };
+    req.session.fingerprint = getFingerprint(req);
+    res.json({ message: "Login Google effettuato", user: req.session.user });
+  } catch {
+    res.status(401).json({ message: "Token non valido" });
+  }
+});
+
+app.post("/logout", checkFingerprint, csrfProtection, (req, res) => {
+  req.session.destroy((err) => {
+    if (err) return res.status(500).json({ message: "Errore logout" });
+    res.clearCookie("connect.sid");
+    res.json({ message: "Logout effettuato" });
+  });
+});
+
+app.get("/api/auth-token", checkFingerprint, (req, res) => {
+  const payload = {
+    id: req.session.user.id,
+    username: req.session.user.username,
+    nome: req.session.user.nome,
+  };
+  const token = jwt.sign(payload, process.env.JWT_SECRET || "dev-jwt-secret", {
+    expiresIn: "15m",
+  });
+  res.json({ token });
+});
+
+
+
+
+
+
+
+
+
+
+// Lista follower
+app.get("/api/user/:id/followers", checkFingerprint, async (req, res) => {
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 10;
+  const skip = (page - 1) * limit;
+
+  try {
+    const user = await Utente.findById(req.params.id);
+    if (!user) return res.status(404).json({ message: "Utente non trovato" });
+
+    const followersList = await Utente.find({ _id: { $in: user.followers } })
+        .select("nome username _id")
+        .skip(skip)
+        .limit(limit);
+
+    res.json({
+      total: user.followers.length,
+      page,
+      limit,
+      followers: followersList.map(u => ({
+        id: u._id,
+        nome: u.nome,
+        username: u.username,
+        profilePicUrl: `/api/user-photo/${u._id}`
+      }))
+    });
+  } catch (err) {
+    console.error("Errore nel recupero follower:", err);
+    res.status(500).json({ message: "Errore server" });
+  }
+});
+
+// Lista seguiti
+app.get("/api/user/:id/following", checkFingerprint, async (req, res) => {
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 10;
+  const skip = (page - 1) * limit;
+
+  try {
+    const user = await Utente.findById(req.params.id);
+    if (!user) return res.status(404).json({ message: "Utente non trovato" });
+
+    const followingList = await Utente.find({ _id: { $in: user.following } })
+        .select("nome username _id")
+        .skip(skip)
+        .limit(limit);
+
+    res.json({
+      total: user.following.length,
+      page,
+      limit,
+      following: followingList.map(u => ({
+        id: u._id,
+        nome: u.nome,
+        username: u.username,
+        profilePicUrl: `/api/user-photo/${u._id}`
+      }))
+    });
+  } catch (err) {
+    console.error("Errore nel recupero following:", err);
+    res.status(500).json({ message: "Errore server" });
+  }
+});
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// ===== Utenti (self + profili) =====
+app.get("/api/user", checkFingerprint, async (req, res) => {
+  try {
+    const user = await Utente.findById(req.session.user.id)
+      .select("username nome bio followers following")
+      .lean();
+    if (!user) return res.status(404).json({ message: "Utente non trovato" });
+
+    res.json({
+      _id: user._id,
+      username: user.username,
+      nome: user.nome,
+      bio: user.bio,
+      followersCount: user.followers.length,
+      followingCount: user.following.length,
+    });
+  } catch {
+    res.status(500).json({ message: "Errore server" });
+  }
+});
+
+app.get("/api/user/:id", checkFingerprint, async (req, res) => {
+  try {
+    const user = await Utente.findById(req.params.id)
+      .select("username nome bio followers following")
+      .lean();
+    if (!user) return res.status(404).json({ message: "Utente non trovato" });
+    res.json({
+      _id: user._id,
+      username: user.username,
+      nome: user.nome,
+      bio: user.bio,
+      followersCount: user.followers.length,
+      followingCount: user.following.length,
+    });
+  } catch {
+    res.status(500).json({ message: "Errore server" });
+  }
+});
+
+app.post("/api/update-profile", checkFingerprint, csrfProtection, upload.single("profilePic"), async (req, res) => {
+  const userId = req.session.user?.id;
+  if (!userId) return res.status(401).json({ message: "Non autorizzato" });
+
+  const updateData = {};
+  if (req.body.bio) updateData.bio = req.body.bio;
+  if (req.file) updateData.profilePic = { data: req.file.buffer, contentType: req.file.mimetype };
+
+  try {
+    const updated = await Utente.findByIdAndUpdate(userId, { $set: updateData }, { new: true }).lean();
+    if (!updated) return res.status(404).json({ message: "Utente non trovato" });
+
+    res.json({
+      message: "Profilo aggiornato",
+      user: {
+        _id: updated._id,
+        nome: updated.nome,
+        username: updated.username,
+        bio: updated.bio,
+      },
+    });
+  } catch (err) {
+    console.error("Errore aggiornamento profilo:", err);
+    res.status(500).json({ message: "Errore salvataggio profilo" });
+  }
+});
+
+// --- User photo (con fallback 1x1 PNG trasparente se manca)
+const EMPTY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
+const EMPTY_PNG_BUFFER = Buffer.from(EMPTY_PNG_BASE64, "base64");
+
+app.get("/api/user-photo/:userId", async (req, res) => {
+  try {
+    const user = await Utente.findById(req.params.userId).select("profilePic");
+    if (user?.profilePic?.data) {
+      res.contentType(user.profilePic.contentType || "image/png");
+      return res.send(user.profilePic.data);
+    }
+    // Fallback: 1x1 PNG (HTTP 200, niente errori in console)
+    res.contentType("image/png");
+    res.send(EMPTY_PNG_BUFFER);
+  } catch (err) {
+    console.error("Errore immagine utente:", err);
+    // In caso di errore inatteso, manda comunque la trasparente
+    res.contentType("image/png");
+    res.send(EMPTY_PNG_BUFFER);
+  }
+});
+
+
+
+
+app.get("/api/recent-users", checkFingerprint, async (req, res) => {
+  try {
+    const utente = await Utente.findById(req.session.user.id)
+      .populate("utentiRecenti", "username nome _id")
+      .lean();
+    const recenti = (utente?.utentiRecenti || []).map((u) => ({
+      id: u._id,
+      username: u.username,
+      nome: u.nome,
+      profilePicUrl: `/api/user-photo/${u._id}`,
+    }));
+    res.json(recenti);
+  } catch {
+    res.status(500).json({ message: "Errore caricamento recenti" });
+  }
+});
+
+// Ricerca utenti (con totalCount)
+app.get("/api/search-users", checkFingerprint, async (req, res) => {
+  const query = req.query.q;
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 10;
+  const skip = (page - 1) * limit;
+
+  if (!query) return res.status(400).json({ message: "Query mancante" });
+
+  try {
+    const rex = new RegExp(query, "i");
+    const [totalCount, results] = await Promise.all([
+      Utente.countDocuments({ username: rex }),
+      Utente.find({ username: rex }, "username nome _id").skip(skip).limit(limit).lean(),
+    ]);
+
+    res.json({
+      results: results.map((u) => ({
+        id: u._id,
+        username: u.username,
+        nome: u.nome,
+        profilePicUrl: `/api/user-photo/${u._id}`,
+      })),
+      totalCount,
+    });
+  } catch {
+    res.status(500).json({ message: "Errore ricerca" });
+  }
+});
+
+// Visit user
+app.post("/api/visit-user/:id", checkFingerprint, async (req, res) => {
+  const userId = req.session.user.id;
+  const visitedId = req.params.id;
+
+  if (userId === visitedId) return res.status(400).json({ message: "Non puoi visitare te stesso" });
+
+  try {
+    const utente = await Utente.findById(userId);
+    if (!utente) return res.status(404).json({ message: "Utente non trovato" });
+
+    utente.utentiRecenti = utente.utentiRecenti.filter((id) => id.toString() !== visitedId);
+    utente.utentiRecenti.unshift(visitedId);
+    utente.utentiRecenti = utente.utentiRecenti.slice(0, 5);
+
+    await utente.save();
+    res.json({ message: "Utente salvato come visitato" });
+  } catch (err) {
+    console.error("Errore salvataggio visitato:", err);
+    res.status(500).json({ message: "Errore server" });
+  }
+});
+
+// Follow / Unfollow
+app.post("/api/follow/:id", checkFingerprint, async (req, res) => {
+  const followerId = req.session.user.id;
+  const targetId = req.params.id;
+
+  if (followerId === targetId)
+    return res.status(400).json({ message: "Non puoi seguire te stesso" });
+
+  try {
+    const [follower, target] = await Promise.all([
+      Utente.findById(followerId),
+      Utente.findById(targetId),
+    ]);
+    if (!follower || !target)
+      return res.status(404).json({ message: "Utente non trovato" });
+
+    const isFollowing = follower.following.includes(target._id);
+    if (isFollowing) {
+      follower.following.pull(target._id);
+      target.followers.pull(follower._id);
+    } else {
+      follower.following.addToSet(target._id);
+      target.followers.addToSet(follower._id);
+    }
+
+    await Promise.all([follower.save(), target.save()]);
+    res.json({
+      following: !isFollowing,
+      followersCount: target.followers.length,
+      followingCount: follower.following.length,
+    });
+  } catch (err) {
+    console.error("Errore follow:", err);
+    res.status(500).json({ message: "Errore follow" });
+  }
+});
+
+// Follow info
+app.get("/api/follow-info/:id", checkFingerprint, async (req, res) => {
+  const viewerId = req.session.user.id;
+  const targetId = req.params.id;
+
+  try {
+    const [viewer, target] = await Promise.all([
+      Utente.findById(viewerId),
+      Utente.findById(targetId),
+    ]);
+    if (!viewer || !target) return res.status(404).json({ message: "Utente non trovato" });
+
+    const isFollowing = viewer.following.includes(target._id);
+    res.json({
+      followersCount: target.followers.length,
+      followingCount: target.following.length,
+      isFollowing,
+    });
+  } catch {
+    res.status(500).json({ message: "Errore follow-info" });
+  }
+});
+
+// ===== Profili/lookup =====
+app.get("/api/users/:id/profile", checkFingerprint, async (req, res) => {
+  try {
+    const u = await Utente.findById(req.params.id)
+      .select("username nome bio followers following")
+      .lean();
+    if (!u) return res.status(404).json({ message: "Utente non trovato" });
+
+    const posts = await Post.find({ userId: u._id })
+      .sort({ createdAt: -1 })
+      .limit(parseInt(req.query.limit) || 30)
+      .select("desc createdAt likes comments image.contentType")
+      .lean();
+
+    res.json({
+      user: {
+        _id: u._id,
+        username: u.username,
+        nome: u.nome,
+        bio: u.bio,
+        followersCount: u.followers.length,
+        followingCount: u.following.length,
+        profilePicUrl: `/api/user-photo/${u._id}`,
+      },
+      posts: posts.map((p) => ({
+        _id: p._id,
+        desc: p.desc || "",
+        imageUrl: p.image?.contentType ? `/api/post-image/${p._id}` : null,
+        createdAt: p.createdAt,
+        likes: Array.isArray(p.likes) ? p.likes.length : 0,
+        comments: Array.isArray(p.comments) ? p.comments.length : 0,
+      })),
+    });
+  } catch (err) {
+    console.error("Errore profilo:", err);
+    res.status(500).json({ message: "Errore profilo utente" });
+  }
+});
+
+app.get("/api/users/by-username/:username", checkFingerprint, async (req, res) => {
+  try {
+    const u = await Utente.findOne({ username: req.params.username })
+      .select("_id username nome")
+      .lean();
+    if (!u) return res.status(404).json({ message: "Utente non trovato" });
+    res.json({
+      _id: u._id,
+      username: u.username,
+      nome: u.nome,
+      profilePicUrl: `/api/user-photo/${u._id}`,
+    });
+  } catch {
+    res.status(500).json({ message: "Errore lookup" });
+  }
+});
+
+// ===== Post =====
+
+// CREA POST
+
+// CREA POST (ritorna payload già “normalizzato” per il feed)
+app.post("/api/posts", checkFingerprint, upload.single("image"), async (req, res) => {
+  try {
+    const userId = req.session.user.id;
+    const location = req.body.location || "Posizione sconosciuta";
+
+    const newPost = new Post({
+      userId,
+      desc: (req.body.desc || "").trim(),
+      location,
+      createdAt: new Date(),
+      image: req.file ? { data: req.file.buffer, contentType: req.file.mimetype } : null,
+      likes: [],
+      comments: [],
+    });
+
+    await newPost.save();
+
+    // ricarico e popolo l’utente, così il frontend ha subito nome/username
+    const p = await Post.findById(newPost._id).populate("userId", "username nome _id");
+
+    const payload = {
+      _id: p._id,
+      userId: {
+        _id: p.userId._id,
+        username: p.userId.username,
+        nome: p.userId.nome,
+      },
+      desc: p.desc || "",
+      location: p.location,
+      createdAt: p.createdAt,
+      imageUrl: p.image?.data ? `/api/post-image/${p._id}` : null,
+      likes: 0,
+      liked: false,
+      comments: 0,
+      commentsData: [],
+    };
+
+    res.status(201).json(payload);
+  } catch (err) {
+    console.error("Errore creazione post:", err);
+    res.status(500).json({ message: "Errore del server" });
+  }
+});
+
+
+
+// LISTA POST Home (paginati + filtro location) + flag "liked"
+// NB: escludiamo image.data dalla query
+app.get("/api/posts", async (req, res) => {
+  const page = parseInt(req.query.page) || 1;
+  const pageSize = parseInt(req.query.pageSize) || 10;
+  const locationFilter = (req.query.location || "").trim();
+
+  const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const query = {};
+
+  try {
+    if (locationFilter && locationFilter !== "Fuori dalle aree conosciute") {
+      const esc = escapeRegex(locationFilter);
+      query.location = { $regex: new RegExp(`^(?:${esc}|Vicino a: ${esc})$`, "i") };
+    }
+
+    const posts = await Post.find(query)
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * pageSize)
+      .limit(pageSize)
+      .select("userId desc location createdAt likes comments image.contentType")
+      .populate("userId", "username nome _id")
+      .lean();
+
+    const currentUserId = req.session?.user?.id;
+
+    res.json(
+      posts.map((post) => {
+        const liked = currentUserId
+          ? post.likes.some((u) => u.toString() === currentUserId)
+          : false;
+
+        return {
+          _id: post._id,
+          userId: {
+            _id: post.userId._id,
+            username: post.userId.username,
+            nome: post.userId.nome,
+          },
+          desc: post.desc || "",
+          location: post.location,
+          createdAt: post.createdAt,
+          imageUrl: post.image?.contentType ? `/api/post-image/${post._id}` : null,
+          likes: post.likes.length,
+          liked,
+          comments: post.comments.length,
+        };
+      })
+    );
+  } catch (err) {
+    console.error("Errore caricamento post:", err);
+    res.status(500).json({ message: "Errore caricamento post" });
+  }
+});
+
+// Post di un utente (paginati) — usato su ProfilePage
+app.get("/api/user/:id/posts", checkFingerprint, async (req, res) => {
+  try {
+    const page = parseInt(req.query.page) || 1;
+    const pageSize = parseInt(req.query.pageSize) || 10;
+
+    const posts = await Post.find({ userId: req.params.id })
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * pageSize)
+      .limit(pageSize)
+      .select("desc createdAt likes comments image.contentType")
+      .lean();
+
+    res.json(
+      posts.map((p) => ({
+        _id: p._id,
+        desc: p.desc || "",
+        imageUrl: p.image?.contentType ? `/api/post-image/${p._id}` : null,
+        createdAt: p.createdAt,
+        likes: Array.isArray(p.likes) ? p.likes.length : 0,
+        comments: Array.isArray(p.comments) ? p.comments.length : 0,
+      }))
+    );
+  } catch (err) {
+    console.error("Errore posts utente:", err);
+    res.status(500).json({ message: "Errore posts utente" });
+  }
+});
+
+// Immagine post
+
+app.get("/api/post-image/:id", async (req, res) => {
+  try {
+    const post = await Post.findById(req.params.id).select("image updatedAt createdAt");
+    if (!post?.image?.data) {
+      return res.status(404).send("Nessuna immagine");
+    }
+
+    const buf = post.image.data;
+    const ct  = post.image.contentType || "image/jpeg";
+
+    // caching 1h + ETag
+    res.set("Cache-Control", "public, max-age=3600, immutable");
+    res.set("ETag", "${buf.length}-${post.updatedAt?.getTime() || post.createdAt?.getTime() || 0}");
+
+    // If-None-Match → 304
+    if (req.headers["if-none-match"] && req.headers["if-none-match"] === res.get("ETag")) {
+      return res.status(304).end();
+    }
+
+    res.contentType(ct);
+    res.send(buf);
+  } catch (err) {
+    console.error("Errore immagine post:", err);
+    res.status(500).send("Errore immagine");
+  }
+});
+
+// LIKE / UNLIKE post
+app.post("/api/posts/:id/like", checkFingerprint, csrfProtection, async (req, res) => {
+  try {
+    const userId = req.session.user.id;
+    const post = await Post.findById(req.params.id);
+    if (!post) return res.status(404).json({ message: "Post non trovato" });
+
+    const already = post.likes.some((u) => u.toString() === userId);
+    if (already) post.likes.pull(userId);
+    else post.likes.addToSet(userId);
+
+    await post.save();
+    res.json({ liked: !already, likesCount: post.likes.length });
+  } catch (err) {
+    console.error("Errore like:", err);
+    res.status(500).json({ message: "Errore like" });
+  }
+});
+
+// AGGIUNGI COMMENTO
+app.post("/api/posts/:id/comments", checkFingerprint, csrfProtection, async (req, res) => {
+  try {
+    const userId = req.session.user.id;
+    const text = (req.body.text || "").trim();
+    const location = req.body.location || "Posizione sconosciuta";
+    if (!text) return res.status(400).json({ message: "Commento vuoto" });
+
+    const post = await Post.findById(req.params.id);
+    if (!post) return res.status(404).json({ message: "Post non trovato" });
+
+    post.comments.push({ userId, text, location, createdAt: new Date() });
+    await post.save();
+
+    res.status(201).json({ commentsCount: post.comments.length });
+  } catch (err) {
+    console.error("Errore commento:", err);
+    res.status(500).json({ message: "Errore commento" });
+  }
+});
+
+// DETTAGLIO POST (con commenti popolati)
+app.get("/api/posts/:id", checkFingerprint, async (req, res) => {
+  try {
+    const userId = req.session.user.id;
+    const post = await Post.findById(req.params.id)
+      .populate("userId", "username nome _id")
+      .populate("comments.userId", "username nome _id")
+      .lean();
+    if (!post) return res.status(404).json({ message: "Post non trovato" });
+
+    const liked = (post.likes || []).some((u) => u.toString() === userId);
+
+    res.json({
+      _id: post._id,
+      user: { _id: post.userId._id, username: post.userId.username, nome: post.userId.nome },
+      desc: post.desc || "",
+      location: post.location,
+      createdAt: post.createdAt,
+      imageUrl: post.image?.contentType ? `/api/post-image/${post._id}` : null,
+      likesCount: (post.likes || []).length,
+      liked,
+      comments: (post.comments || []).map((c) => ({
+        _id: c._id,
+        text: c.text,
+        location: c.location,
+        createdAt: c.createdAt,
+        user: { _id: c.userId?._id, username: c.userId?.username, nome: c.userId?.nome },
+      })),
+    });
+  } catch (err) {
+    console.error("Errore dettaglio post:", err);
+    res.status(500).json({ message: "Errore dettaglio post" });
+  }
+});
+
+// ===== Static + SPA fallback =====
+app.use("/assets", express.static(path.join(distPath, "assets")));
+app.use(express.static(distPath));
+
+app.get("/api/hello", (req, res) => res.json({ message: "Hello World" }));
+
+app.use((req, res, next) => {
+  if (req.path.startsWith("/api") || req.path.includes(".")) return next();
+  res.sendFile(path.join(distPath, "index.html"));
+});
+
+// ===== Avvio =====
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, "0.0.0.0", () => console.log(`Server attivo su porta ${PORT}`));
