@@ -3,6 +3,8 @@ import { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import styles from "../assets/Login.module.css";
 
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "";
+
 export default function Login({ onLogin }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
