@@ -1,0 +1,508 @@
+/* =========================
+   Base / Reset
+========================= */
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: Arial, sans-serif;
+}
+body {
+  background-color: #f6f8fb; /* più leggero e moderno */
+  color: #333;
+  line-height: 1.5;
+}
+
+/* =========================
+   Header
+========================= */
+.header {
+  background-color: #fff;
+  border-bottom: 1px solid #e1e4e8;
+  padding: 10px 20px;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+.header .logo {
+  font-size: 1.5rem;
+  font-weight: bold;
+}
+.header .nav a {
+  margin-left: 15px;
+  text-decoration: none;
+  color: #333;
+  font-weight: 500;
+}
+.header .nav a.active {
+  color: #0073e6;
+}
+
+/* =========================
+   Create Post
+========================= */
+.create-post-section {
+  background-color: #fff;
+  border: 1px solid #e1e4e8;
+  border-radius: 12px;
+  max-width: 600px;
+  margin: 20px auto 12px;
+  padding: 14px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.05);
+}
+.create-post-section form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#postDescInput {
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid #d0d7de;
+  border-radius: 10px;
+  font-size: 0.95rem;
+  background: #fff;
+}
+.file-input-wrapper {
+  position: relative;
+}
+.file-input-wrapper input[type="file"] {
+  font-size: 0.9rem;
+}
+.post-submit-button {
+  align-self: flex-end;
+  padding: 10px 16px;
+  background-color: #0073e6;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 0.95rem;
+  transition: background 0.2s ease, transform 0.1s ease, box-shadow 0.2s ease;
+}
+.post-submit-button:hover {
+  background-color: #005bb5;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+}
+#createPostError {
+  color: #cc0000;
+  font-size: 0.9rem;
+  margin-top: 4px;
+}
+.hidden { display: none; }
+
+/* =========================
+   Feed & Post Card
+========================= */
+.feed-container {
+  max-width: 600px;
+  margin: 10px auto 24px;
+}
+
+/* Card generica del post */
+.post-card {
+  background-color: #fff;
+  border: 1px solid #e1e4e8;
+  border-radius: 12px;
+  margin-bottom: 18px;
+  overflow: hidden;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.05);
+}
+
+/* Header del post (utente + data) */
+.post-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+}
+.post-user-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.post-user-avatar {
+  width: 40px; height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  background-color: #ccc;
+  border: 2px solid #e1e4e8;
+}
+.post-username {
+  font-weight: 600;
+  font-size: 1rem;
+}
+.post-date {
+  font-size: 0.85rem;
+  color: #667085;
+}
+
+/* Immagine del post */
+.post-image-container {
+  width: 100%;
+  background: #000; /* fallback mentre carica */
+}
+.post-image {
+  width: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+/* Azioni (like & comment) */
+.post-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 14px;
+}
+.like-btn,
+.comment-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 4px 8px;
+  font: inherit;
+  color: inherit; /* per usare currentColor nelle icone */
+}
+.like-btn:focus-visible,
+.comment-btn:focus-visible {
+  outline: 2px solid #0073e6;
+  outline-offset: 2px;
+}
+.like-count,
+.comment-count {
+  min-width: 1.5ch;
+  text-align: right;
+  font-size: 0.95rem;
+}
+.like-btn.is-liked {
+  color: #e0245e; /* cuore pieno */
+}
+.like-btn.is-liked svg {
+  transform: scale(1.04);
+  transition: transform 120ms ease;
+}
+.post-description {
+  padding: 6px 14px 12px;
+}
+.post-desc-text {
+  font-size: 0.95rem;
+  color: #444;
+}
+.post-location {
+  margin: 2px 14px 10px;
+  font-size: 0.8rem;
+  color: #666;
+}
+
+/* =========================
+   Commenti
+========================= */
+.comment-section {
+  border-top: 1px solid #eee;
+  padding: 10px 14px 12px;
+}
+.comments-list {
+  list-style: none;
+  max-height: 160px;
+  overflow-y: auto;
+  margin-bottom: 10px;
+}
+.comment-item {
+  margin-bottom: 6px;
+  font-size: 0.9rem;
+  color: #333;
+}
+.comment-author {
+  font-weight: 600;
+  margin-right: 5px;
+}
+.comment-date {
+  font-size: 0.75rem;
+  color: #888;
+  margin-left: 6px;
+}
+.comment-form {
+  display: flex;
+  gap: 10px;
+}
+.comment-input {
+  flex-grow: 1;
+  padding: 8px 10px;
+  border: 1px solid #d0d7de;
+  border-radius: 10px;
+}
+.comment-submit {
+  padding: 8px 12px;
+  background-color: #0073e6;
+  border: none;
+  color: #fff;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.1s ease;
+}
+.comment-submit:hover {
+  background-color: #005bb5;
+  transform: translateY(-1px);
+}
+
+/* =========================
+   “Carica altri” & Loader
+========================= */
+.load-more-wrapper {
+  text-align: center;
+  margin-top: 20px;
+}
+#loadMore {
+  padding: 10px 20px;
+  background-color: #0073e6;
+  color: #fff;
+  font-size: 1rem;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.1s ease, box-shadow 0.2s ease;
+}
+#loadMore:hover {
+  background-color: #005bb5;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+}
+.loader {
+  border: 4px solid #f3f3f3;
+  border-top: 4px solid #0073e6;
+  border-radius: 50%;
+  width: 32px;
+  height: 32px;
+  animation: spin 1s linear infinite;
+  margin: 20px auto;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* =========================
+   Monitor Buttons / Header coords
+========================= */
+.monitor-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  margin-top: 16px;
+}
+.monitor-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  font-size: 0.95rem;
+  font-weight: bold;
+  border: none;
+  border-radius: 12px;
+  cursor: pointer;
+  background: linear-gradient(to right, #2196f3, #64b5f6);
+  color: white;
+  transition: all 0.2s ease;
+  box-shadow: 0 4px 10px rgba(0,0,0,0.08);
+}
+.monitor-btn:hover {
+  background: linear-gradient(to right, #1976d2, #42a5f5);
+  transform: translateY(-1px);
+}
+.monitor-btn .icon { font-size: 1.1rem; }
+
+/* ===== coords-nav (unica versione, niente duplicati) ===== */
+.coords-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  margin-left: auto;
+  text-align: right;
+  border-left: 4px solid #007bff;
+  background-color: #eaf4ff;
+  border-radius: 10px;
+  max-width: 320px;
+  font-size: 0.9rem;
+  color: #003366;
+  box-shadow: 0 2px 6px rgba(0, 123, 255, 0.08);
+}
+.coords-nav p {
+  margin: 0;
+  padding: 2px 0;
+  font-weight: 500;
+}
+#locationStatus {
+  color: #d10000;
+  font-size: 0.85rem;
+}
+
+/* =========================
+   Pulsanti generici
+========================= */
+.btn {
+  display: inline-block;
+  padding: 10px 16px;
+  border: none;
+  border-radius: 10px;
+  background: #0073e6;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .2s ease, transform .1s ease, box-shadow .2s ease;
+}
+.btn:hover {
+  background: #005bb5;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(0,0,0,.08);
+}
+
+/* =========================
+   Logo (header img)
+========================= */
+.logo {
+  height: 18vh;
+  width: auto;
+}
+
+/* =========================
+   Camera hint (upload)
+========================= */
+.camera-hint {
+  font-size: 0.9rem;
+  color: #555;
+  margin: 0.3rem 0 0.5rem;
+  text-align: center;
+}
+
+/* =========================
+   Responsive
+========================= */
+@media (max-width: 768px) {
+  .monitor-btn.start,
+  .monitor-btn.stop {
+    font-size: 0.75rem;
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  #locationSelect {
+    font-size: 0.75rem;
+    margin-bottom: 0.6rem;
+    width: 60%;
+  }
+
+  .nav {
+    display: flex;
+    gap: 10px;
+    font-size: 0.8rem;
+  }
+
+  .coords-nav {
+    font-size: 0.75rem;
+    padding: 8px 10px;
+    max-width: 260px;
+  }
+
+  .logo {
+    height: 12vh;
+    margin-top: -0.5rem;
+  }
+}
+
+:root {
+  --page-max: 950px;
+  --page-pad: 16px;
+}
+.page {
+  max-width: var(--page-max);
+  margin: 0 auto;
+  padding: var(--page-pad);
+}
+/* centra anche l’header che usa .header */
+.header {
+  max-width: var(--page-max);
+  margin: 0 auto;
+}
+
+/* opzionale: restringi alcuni blocchi larghi */
+.monitor-buttons,
+.create-post-section,
+.feed-container {
+  max-width: 720px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+
+
+/* su schermi larghi lascia respiro a sinistra/destra */
+@media (min-width: 1240px) {
+  .page,
+  .header {
+    max-width: 1100px;
+  }
+}
+
+
+/* Contenitore principale della Home */
+.home-wrapper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;   /* centra figli come feed e post */
+  width: 100%;
+  max-width: 1000px;     /* larghezza massima della Home */
+  margin: 0 auto;        /* centra wrapper nello schermo */
+  padding: 20px;
+  box-sizing: border-box;
+}
+
+/* Elementi centrati */
+.create-post-section,
+.feed-container {
+  width: 100%;
+  max-width: 600px; /* larghezza massima dei componenti */
+  margin: 10px auto; /* centratura orizzontale */
+}
+
+/* Header centrato */
+.header {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 20px;
+}
+
+
+
+/* Base globale: occupa tutto lo schermo */
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  font-family: Arial, sans-serif;
+  background-color: #f2f2f2; /* sfondo globale */
+}
+
+/* Assicura che tutti gli elementi usino box-sizing corretto */
+*, *::before, *::after {
+  box-sizing: inherit;
+}
+
+/* Se vuoi centrare un wrapper principale */
+.main-wrapper {
+  width: 100%;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center; /* centra i figli orizzontalmente */
+  padding: 20px;
+}
+

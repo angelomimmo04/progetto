@@ -12,7 +12,7 @@ const cookieParser = require("cookie-parser");
 const { OAuth2Client } = require("google-auth-library");
 const jwt = require("jsonwebtoken");
 const compression = require("compression");
-const sharp = require("sharp");
+//const sharp = require("sharp");
 
 const app = express();
 const distPath = path.join(__dirname, "dist");
